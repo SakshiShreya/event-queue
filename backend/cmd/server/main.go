@@ -14,6 +14,7 @@ import (
 	"queue-app/internal/db"
 	"queue-app/internal/roomcache"
 	"queue-app/internal/store"
+	redisstore "queue-app/internal/store/redis"
 	"queue-app/internal/store/turso"
 	"queue-app/internal/token"
 	"sync"
@@ -70,7 +71,42 @@ func main() {
 		log.Fatalf("invalid ADMIN_KEY: key must be atleast 32 characters long")
 	}
 
-	counters := turso.New(sqlDB)
+	tursoStore := turso.New(sqlDB)
+
+	var counters store.CounterStore
+	storeKind := os.Getenv("COUNTER_STORE")
+	if storeKind == "" {
+		storeKind = "redis" // default
+	}
+
+	switch storeKind {
+	case "redis":
+		rdb, err := redisstore.NewClient(context.Background(), os.Getenv("REDIS_URL"))
+		if err != nil {
+			log.Fatalf("failed to connect to redis: %v", err)
+		}
+		defer rdb.Close()
+		log.Println("connected to redis")
+
+		redisCounters := redisstore.New(rdb)
+		demoRoom, err := tursoStore.LoadRoom(ctx, "demo")
+		if err != nil {
+			log.Fatalf("load room: %v", err)
+		}
+		hydrated, err := redisCounters.Hydrate(ctx, demoRoom)
+		if err != nil {
+			log.Fatalf("hydrate redis: %v", err)
+		}
+		log.Printf("hydrated redis from turso: %v", hydrated)
+		counters = redisCounters
+
+	case "turso":
+		counters = tursoStore
+
+	default:
+		log.Fatalf("unknown COUNTER_STORE %q (use redis or turso)", storeKind)
+	}
+
 	bgCtx, stopBg := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopBg()
 

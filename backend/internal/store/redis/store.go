@@ -62,6 +62,31 @@ redis.call('SET', KEYS[3], newAdmitted)
 return newAdmitted
 `)
 
+func (s *Store) Hydrate(ctx context.Context, room store.Room) (bool, error) {
+	n, err := s.client.Exists(ctx, statusKey(room.ID)).Result()
+	if err != nil {
+		return false, fmt.Errorf("check room %q exists: %w", room.ID, err)
+	}
+	if n > 0 {
+		return false, nil // already in Redis, don't overwrite
+	}
+
+	if err := s.client.SetNX(ctx, nextNumberKey(room.ID), room.NextNumber, 0).Err(); err != nil {
+		return false, fmt.Errorf("hydrate next_number for room %q: %w", room.ID, err)
+	}
+	if err := s.client.SetNX(ctx, admittedUpToKey(room.ID), room.AdmittedUpTo, 0).Err(); err != nil {
+		return false, fmt.Errorf("hydrate admitted_up_to for room %q: %w", room.ID, err)
+	}
+	if err := s.client.SetNX(ctx, rateKey(room.ID), room.AdmitRatePerMin, 0).Err(); err != nil {
+		return false, fmt.Errorf("hydrate rate for room %q: %w", room.ID, err)
+	}
+	if err := s.client.SetNX(ctx, statusKey(room.ID), string(room.Status), 0).Err(); err != nil {
+		return false, fmt.Errorf("hydrate status for room %q, %w", room.ID, err)
+	}
+
+	return true, nil
+}
+
 func (s *Store) NextNumber(ctx context.Context, roomID string) (int64, error) {
 	n, err := nextNumberScript.Run(ctx, s.client,
 		[]string{statusKey(roomID), nextNumberKey(roomID)}).Int64()
@@ -141,7 +166,7 @@ func (s *Store) Admit(ctx context.Context, roomID string, n int64) (int64, error
 	newAdmitted, err := admitScript.Run(ctx, s.client,
 		[]string{statusKey(roomID), nextNumberKey(roomID), admittedUpToKey(roomID)}, n).Int64()
 	if err != nil {
-		return 0, fmt.Errorf("next number for room %q: %w", roomID, err)
+		return 0, fmt.Errorf("admit for room %q: %w", roomID, err)
 	}
 
 	switch newAdmitted {

@@ -135,8 +135,31 @@ func requireRow(res sql.Result) error {
 }
 
 func (s *Store) LoadRoom(ctx context.Context, roomID string) (store.Room, error) {
-	room := store.Room{}
-	return room, errors.New("not implemented")
+	var id, name string
+	var status store.Status
+	var admitRatePerMin, nextNumber, admittedUpTo, createdAt, updatedAt int64
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, name, status, admit_rate_per_min, next_number, admitted_up_to, created_at, updated_at FROM Rooms WHERE id = ?",
+		roomID).Scan(&id, &name, &status, &admitRatePerMin, &nextNumber, &admittedUpTo, &createdAt, &updatedAt)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Room{}, store.ErrNotFound
+	}
+	if err != nil {
+		return store.Room{}, fmt.Errorf("lookup room %q: %w", roomID, err)
+	}
+
+	room := store.Room{
+		ID:              id,
+		Name:            name,
+		Status:          status,
+		AdmitRatePerMin: admitRatePerMin,
+		NextNumber:      nextNumber,
+		AdmittedUpTo:    admittedUpTo,
+		CreatedAt:       createdAt,
+		UpdatedAt:       updatedAt,
+	}
+	return room, nil
 }
 
 func (s *Store) SaveRoom(ctx context.Context, room store.Room) error {
@@ -144,7 +167,15 @@ func (s *Store) SaveRoom(ctx context.Context, room store.Room) error {
 }
 
 func (s *Store) SaveCounters(ctx context.Context, roomID string, nextNumber int64, admittedUpTo int64) error {
-	return errors.New("not implemented")
+	if nextNumber < 0 {
+		return fmt.Errorf("next_number must not be negative: %w", store.ErrValidation)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE Rooms SET next_number = ?, admitted_up_to = ?, updated_at = ? WHERE id = ?`, nextNumber, admittedUpTo, time.Now().Unix(), roomID)
+	if err != nil {
+		return fmt.Errorf("save counters for room %q: %w", roomID, err)
+	}
+	return requireRow(res)
 }
 
 var _ store.CounterStore = (*Store)(nil)
