@@ -6,19 +6,22 @@ A virtual waiting room (Queue-it / Cloudflare Waiting Room style). Visitors ente
 
 ## Status
 
-| Area                                                                             | State                                 |
-| -------------------------------------------------------------------------------- | ------------------------------------- |
-| `POST /rooms/{id}/enter`                                                         | Done                                  |
-| `GET /rooms/{id}/status` + local cache                                           | Done                                  |
-| Admitter goroutine                                                               | Done (hard-coded to room `demo`)      |
-| HMAC queue tokens                                                                | Done, with tests                      |
-| Admin API (snapshot, rate, pause, open, close, admit)                            | Done, protected by `X-Admin-Key`      |
-| Redis `CounterStore` (`NextNumber`, `Snapshot`, `Admit`, `SetStatus`, `SetRate`) | Done                                  |
-| Hydrate Redis from Turso, flush to Turso, `COUNTER_STORE` flag                   | Next                                  |
-| `AcquireAdmitterLock` (leader lock), two-instance drill                          | Planned (Week 13)                     |
-| Pass tokens, `/verify`, React page                                               | Planned                               |
-| Turso `LoadRoom`, `SaveRoom`, `SaveCounters`                                     | Stubs until hydrate/flush             |
-| Turso store tests                                                                | Skipped by choice (optional, Phase H) |
+| Area                                                    | State                                         |
+| ------------------------------------------------------- | --------------------------------------------- |
+| `POST /rooms/{id}/enter`                                | Done                                          |
+| `GET /rooms/{id}/status` + local cache                  | Done                                          |
+| Admitter goroutine                                      | Done (hard-coded to room `demo`, no lock yet) |
+| HMAC queue tokens                                       | Done, with tests                              |
+| Admin API (snapshot, rate, pause, open, close, admit)   | Done, protected by `X-Admin-Key`              |
+| Redis `CounterStore`                                    | Done                                          |
+| Hydrate Redis from Turso on boot                        | Done                                          |
+| Flush Redis → Turso (every 5s + on shutdown)            | Done                                          |
+| `COUNTER_STORE=redis\|turso` flag                       | Done                                          |
+| `PORT` env var                                          | Next                                          |
+| `AcquireAdmitterLock` (leader lock), two-instance drill | Next (Week 13)                                |
+| Pass tokens, `/verify`, React page                      | Planned                                       |
+| Turso `SaveRoom`, `AcquireAdmitterLock`                 | Stubs                                         |
+| Turso store tests                                       | Skipped by choice (optional, Phase H)         |
 
 Room reset was dropped on purpose: for a new event, create a new room.
 
@@ -42,9 +45,10 @@ TURSO_AUTH_TOKEN=<your-token>
 REDIS_URL=redis://localhost:6379
 QUEUE_SECRET=<random string, 32+ characters>
 ADMIN_KEY=<random string, 32+ characters>
+COUNTER_STORE=redis
 ```
 
-Generate secrets with `openssl rand -hex 32`. The server exits at startup if `QUEUE_SECRET` or `ADMIN_KEY` is missing or too short, or if it cannot connect to Redis. If you change the Redis host port, change it in `REDIS_URL` too.
+Generate secrets with `openssl rand -hex 32`. `COUNTER_STORE` is optional and defaults to `redis`. The server exits at startup if `QUEUE_SECRET` or `ADMIN_KEY` is missing or too short, if `COUNTER_STORE` has an unknown value, or (in `redis` mode) if it cannot connect to Redis. If you change the Redis host port, change it in `REDIS_URL` too.
 
 4. Run from the `backend` directory (`.env` is loaded from the current directory):
 
@@ -52,30 +56,31 @@ Generate secrets with `openssl rand -hex 32`. The server exits at startup if `QU
 go run ./cmd/server
 ```
 
-The server listens on `http://localhost:8080`. On startup it connects to Turso, runs the idempotent migration (which seeds a `demo` room in Turso), connects to Redis, and starts the cache refresher and the admitter. CORS allows `http://localhost:5173` (the Vite dev server). `Ctrl-C` shuts down gracefully.
+The server listens on `http://localhost:8080`. On startup it connects to Turso, runs the idempotent migration (which seeds a `demo` room in Turso), and then, in `redis` mode, connects to Redis, hydrates it from Turso if the room is missing, and starts the flusher. It also starts the cache refresher and the admitter. CORS allows `http://localhost:5173` (the Vite dev server). `Ctrl-C` shuts down gracefully, with a final flush to Turso.
 
 ```bash
 curl localhost:8080/health
 go test ./...
 ```
 
-### Seed the demo room (until hydrate exists)
-
-The server reads counters from Redis, and Redis starts empty, so `enter` returns 404 until the room's keys exist:
+### Choosing the store
 
 ```bash
-redis-cli SET room:demo:status open
-redis-cli SET room:demo:rate 60
+go run ./cmd/server                       # Redis (default): hot counters in Redis, durable copy in Turso
+COUNTER_STORE=turso go run ./cmd/server   # Turso only: every enter/admit is a Turso write; no Redis needed
 ```
 
-`next_number` and `admitted_up_to` are created automatically (a missing counter counts as 0). To start over with a clean room:
+Use `turso` mode for comparison and debugging. `redis` mode is the real one.
+
+### Resetting the demo room
+
+The room's starting values live in Turso (the `demo` row). To start over with a clean room (and a slow admitter, so manual `admit` tests stay predictable):
 
 ```bash
-redis-cli SET room:demo:next_number 0
-redis-cli SET room:demo:admitted_up_to 0
+turso db shell <db-name> "UPDATE Rooms SET next_number=0, admitted_up_to=0, status='open', admit_rate_per_min=1 WHERE id='demo'"
+redis-cli FLUSHALL
+# restart the server: it hydrates Redis from Turso
 ```
-
-If you restart or recreate the Redis container, seed again. Hydrating from Turso on boot will replace this step.
 
 ## Try it
 
@@ -95,27 +100,28 @@ curl -s -X POST -H "X-Admin-Key: $ADMIN_KEY" -d '{"n":10}' localhost:8080/admin/
 
 `status` reads from a cache that refreshes every second, so allow about a second for admin changes to show up there.
 
-**Testing tip:** the admitter admits people on its own at the room's rate (60/min is one per second). To test `admit` by hand with predictable numbers, set the rate to 1 first: `redis-cli SET room:demo:rate 1`.
+**Testing tip:** the admitter admits people on its own at the room's rate (60/min is one per second). To test `admit` by hand with predictable numbers, set the rate to 1 first.
 
 ## Project layout
 
 ```
 backend/
 ├── cmd/server/
-│   ├── main.go            # wiring, router, middleware, graceful shutdown
+│   ├── main.go            # wiring, store selection, router, middleware, graceful shutdown
 │   ├── handlers.go        # public handlers: enter, status
 │   └── admin_handlers.go  # admin handlers
 └── internal/
     ├── admitter/          # ticker loop that advances admitted_up_to by rate
+    ├── flusher/           # ticker loop that copies counters Redis -> Turso (+ final flush)
     ├── roomcache/         # per-room RoomState cache, refreshed every second
     ├── db/                # opens Turso, runs migrations (schema.sql embedded)
     ├── store/             # CounterStore / RoomRepo interfaces, types, sentinel errors
-    │   ├── redis/         # Redis implementation (the one main.go uses)
-    │   └── turso/         # Turso implementation (not wired in right now)
+    │   ├── redis/         # Redis CounterStore + Hydrate
+    │   └── turso/         # Turso CounterStore + RoomRepo
     └── token/             # HMAC-SHA256 sign/verify (+ tests)
 ```
 
-Handlers depend on the `store.CounterStore` interface, so the Redis store and the Turso store can be swapped without touching them.
+Handlers, the cache, the admitter and the flusher depend only on the `store.CounterStore` and `store.RoomRepo` interfaces, so the stores can be swapped without touching them.
 
 ## Endpoints
 
@@ -157,18 +163,20 @@ All admin routes require the header `X-Admin-Key: <ADMIN_KEY>` and return 401 wi
 
 Every error is JSON: `{"error": "message"}`.
 
-| Status | Meaning                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------- |
-| 400    | Validation or bad request (bad JSON, `n` or `perMin` not greater than 0)                  |
-| 401    | Missing or invalid token or admin key                                                     |
-| 404    | Room not found                                                                            |
-| 409    | Room closed, or not open (for `admit`), or `pause` on a closed room                       |
-| 413    | Request body over 4 KB                                                                    |
-| 500    | Unexpected error. The real error is logged and the client gets a generic `internal error` |
+| Status | Meaning                                                                                                                                  |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | Validation or bad request (bad JSON, `n` or `perMin` not greater than 0)                                                                 |
+| 401    | Missing or invalid token or admin key                                                                                                    |
+| 404    | Room not found                                                                                                                           |
+| 409    | Room closed, or not open (for `admit`), or `pause` on a closed room                                                                      |
+| 413    | Request body over 4 KB                                                                                                                   |
+| 500    | Unexpected error. The real error is logged (look for `internal error:` in the server log) and the client gets a generic `internal error` |
 
 ## How it works
 
 **Tokens.** `enter` increments `next_number` atomically and returns an HMAC-SHA256 signed token `{room_id, number, issued_at}`. `status` verifies it locally with no database or Redis call. All instances must share `QUEUE_SECRET`.
+
+**Two stores, two roles.** Redis holds the hot state, so `enter` and `admit` are fast and shared between instances. Turso is the durable copy: it is touched at boot (load), every 5 seconds (flush) and on shutdown, never per request.
 
 **Redis keys.**
 
@@ -181,6 +189,10 @@ room:{id}:admitted_up_to  advanced by Admit
 
 **Atomic counters.** `NextNumber` and `Admit` are each a Lua script, so Redis runs all the reads and writes as one step. `NextNumber` returns "not found" if the status key is missing and "closed" for a closed room, otherwise it does an `INCR`. `Admit` only works on an open room, caps the new value at `next_number`, never moves `admitted_up_to` backwards, and returns the new value. `SetStatus` and `SetRate` use `SET ... XX`, which only writes if the key already exists, and return `ErrNotFound` otherwise. Values passed to go-redis must be plain types, so convert `store.Status` with `string(status)`.
 
+**Hydrate.** On boot (in `redis` mode) the server loads the room from Turso and calls `Hydrate`. If the room's status key already exists in Redis, Redis is the live copy and nothing is written. Otherwise the keys are written with `SET ... NX` (`next_number`, `admitted_up_to`, `rate`, and `status` last, because the status key is what marks the room as existing). The log says `hydrated redis from turso: true|false`.
+
+**Flusher.** Every 5 seconds it reads a snapshot from Redis and writes `next_number` and `admitted_up_to` to Turso, skipping the write if nothing changed. On shutdown it does one final flush with a fresh context (the main context is already cancelled by then). If Redis has lost the room, the snapshot fails and nothing is written, so Turso keeps its last good copy.
+
 **Status never queries the store per poll.** `roomcache` holds the latest `RoomState` per room behind a `sync.RWMutex`. It fills on first request and a ticker goroutine refreshes it every second. Known gap: an unknown room id hits the store on every request (add a short negative cache later).
 
 **Admitter.** Every second it reads a snapshot, skips paused or closed rooms and a rate of 0, accumulates fractional "people credit" from the elapsed time, and admits `floor(credit)` capped at the number waiting. If `Admit` fails, the credit is kept and retried next tick. It stops on context cancellation. It currently runs on every instance with no lock, so only run one instance until the leader lock is in (Week 13).
@@ -189,25 +201,30 @@ room:{id}:admitted_up_to  advanced by Admit
 
 **Errors map to status codes in one place** (`writeError`), via sentinel errors and `errors.Is`.
 
-**Known limitations.**
+## Known limitations
 
-- `pause` and `admit` read the room status and then act, so a status change in between could slip through. Fine for now.
-- Redis is not durable here yet: if Redis loses its data, the room and its counters are gone until hydrate + flush exist.
-- The Turso counter store has no tests, so its atomicity has never been verified.
+- **Lost numbers after a Redis wipe.** Counters reach Turso only every 5 seconds. If Redis loses its data, hydrate restores the last flushed values, so numbers issued since then can be handed out a second time. Cheap fix if it matters: add a safety margin to `next_number` when hydrating (for example +1000).
+- **Only one admitter.** No leader lock yet, so two instances would double the admit rate.
+- **Check-then-act in admin handlers.** `pause` and `admit` read the room status and then act, so a status change in between could slip through.
+- **Turso `Admit` on a paused or closed room** returns the current value instead of an error, unlike Redis. The handlers check the status first, so the API behaves the same.
+- **The Turso store has no tests**, so its atomicity has never been verified.
+- **Single room.** The room id `demo` is hard-coded for the admitter, the flusher and hydrate.
 
 ## Troubleshooting
 
 | Symptom                                              | Likely cause                                                                                                                                |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --- |
 | `failed to connect to redis: ... connection refused` | Redis isn't running, or `REDIS_URL` has the wrong port. Check `redis-cli ping` and `docker ps` (the PORTS column should show `->6379/tcp`). |
 | `no .env file loaded` then a startup failure         | You started the server outside `backend/`.                                                                                                  |
-| `enter` returns `room not found`                     | The room's keys aren't in Redis. See "Seed the demo room".                                                                                  |
+| `load room: room not found` at startup               | The `demo` room is missing in Turso. The migration seeds it; check `SELECT * FROM Rooms`.                                                   |
+| `enter` returns `room not found`                     | Redis lost the room after startup. Restart the server (hydrate recreates it).                                                               |
+| Counters went back after a restart                   | Expected after `FLUSHALL`: you get the last flushed values from Turso (up to 5 seconds old).                                                |
 | 500 with `{"error":"internal error"}`                | Check the server log for the real error (`internal error: ...`).                                                                            |
 | `redis: can't marshal store.Status`                  | Pass `string(status)` to go-redis, not the custom type.                                                                                     |
+| `unknown COUNTER_STORE`                              | Use `redis` or `turso`.                                                                                                                     |     |
 
 ## Roadmap
 
-1. Turso `LoadRoom` and `SaveCounters`, hydrate Redis from Turso on boot, periodic flush and a final flush on shutdown, `COUNTER_STORE=turso|redis` flag.
-2. Admitter leader lock (`SET NX PX` with renewal) and a two-instance, kill-the-leader drill.
-3. Pass tokens, `POST /verify`, then the React waiting page in `frontend/`.
-4. Optional: Turso store tests (50-goroutine `NextNumber` test), load test comparing Turso vs. Redis.
+1. `PORT` env var, then the admitter leader lock (`SET NX PX` with renewal) and the two-instance, kill-the-leader drill.
+2. Pass tokens, `POST /verify`, then the React waiting page in `frontend/`.
+3. Optional: Turso store tests (50-goroutine `NextNumber` test), load test comparing Turso vs. Redis.
