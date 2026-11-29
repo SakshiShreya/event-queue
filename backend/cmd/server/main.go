@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"queue-app/internal/admitter"
 	"queue-app/internal/db"
+	"queue-app/internal/flusher"
 	"queue-app/internal/roomcache"
 	"queue-app/internal/store"
 	redisstore "queue-app/internal/store/redis"
@@ -111,6 +112,13 @@ func main() {
 	defer stopBg()
 
 	var wg sync.WaitGroup
+
+	if storeKind == "redis" {
+		fl := flusher.New(counters, tursoStore, "demo")
+		wg.Go(func() {
+			fl.Run(bgCtx, 5*time.Second)
+		})
+	}
 
 	cache := roomcache.New(counters)
 	admit := admitter.New(counters, "demo")
