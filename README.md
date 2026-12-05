@@ -2,7 +2,7 @@
 
 A virtual waiting room that protects a site from traffic spikes. Visitors get a signed ticket number, poll for their position, and are admitted at a configurable rate.
 
-**Stack:** Go (API) · Turso (durable config and snapshots) · Redis (hot counters, planned) · React + Vite (waiting page, planned) · polling, no WebSockets
+**Stack:** Go (API) · Turso (durable config and snapshots) · Redis (hot counters) · React + Vite (waiting page, planned) · polling, no WebSockets
 
 ## Quick start
 

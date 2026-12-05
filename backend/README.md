@@ -254,6 +254,5 @@ room:{id}:admitter_lock   instance ID of the current leader, expires after 5 s u
 
 ## Roadmap
 
-1. Two-instance, kill-the-leader drill (the `PORT` env var and the leader lock are done), then tag `phase-d-done`.
-2. Pass tokens, `POST /verify`, then the React waiting page in `frontend/`.
-3. Optional: Turso store tests (50-goroutine `NextNumber` test), load test comparing Turso vs. Redis.
+1. Pass tokens, `POST /verify`, then the React waiting page in `frontend/`.
+2. Optional: Turso store tests (50-goroutine `NextNumber` test), load test comparing Turso vs. Redis.

@@ -61,13 +61,13 @@ func (a *Admitter) Run(ctx context.Context, interval time.Duration) {
 			}
 			isRenewed, err := a.counters.RenewAdmitterLock(ctx, a.roomID, a.instanceID, a.lockTTL)
 			if err != nil {
-				log.Println("lost leadership:", err)
+				log.Println("renew failed, stepping down:", err)
 				isLeader = false
 				leftoverPeopleCredit, lastTick = 0, time.Time{}
 				continue
 			}
 			if !isRenewed {
-				log.Println("renew failed, stepping down")
+				log.Println("lost leadership")
 				isLeader = false
 				leftoverPeopleCredit, lastTick = 0, time.Time{}
 				continue
