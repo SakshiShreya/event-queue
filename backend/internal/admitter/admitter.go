@@ -9,14 +9,18 @@ import (
 )
 
 type Admitter struct {
-	counters store.CounterStore
-	roomID   string
+	counters   store.CounterStore
+	roomID     string
+	instanceID string
+	lockTTL    time.Duration
 }
 
-func New(counters store.CounterStore, roomID string) *Admitter {
+func New(counters store.CounterStore, roomID string, instanceID string) *Admitter {
 	return &Admitter{
-		counters: counters,
-		roomID:   roomID,
+		counters:   counters,
+		roomID:     roomID,
+		instanceID: instanceID,
+		lockTTL:    5 * time.Second,
 	}
 }
 
@@ -26,12 +30,48 @@ func (a *Admitter) Run(ctx context.Context, interval time.Duration) {
 
 	leftoverPeopleCredit := 0.0
 	var lastTick time.Time
+	isLeader := false
 
 	for {
 		select {
 		case <-ctx.Done():
+			if isLeader {
+				newCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err := a.counters.ReleaseAdmitterLock(newCtx, a.roomID, a.instanceID)
+				if err != nil {
+					log.Println("could not release:", err)
+				}
+			}
 			return
 		case <-ticker.C:
+			if !isLeader {
+				isAcquired, err := a.counters.AcquireAdmitterLock(ctx, a.roomID, a.instanceID, a.lockTTL)
+				if err != nil {
+					log.Println("not a leader:", err)
+					continue
+				}
+				if !isAcquired {
+					continue
+				}
+				isLeader = true
+				log.Println("became leader:", a.instanceID)
+				leftoverPeopleCredit, lastTick = 0, time.Time{}
+				continue
+			}
+			isRenewed, err := a.counters.RenewAdmitterLock(ctx, a.roomID, a.instanceID, a.lockTTL)
+			if err != nil {
+				log.Println("lost leadership:", err)
+				isLeader = false
+				leftoverPeopleCredit, lastTick = 0, time.Time{}
+				continue
+			}
+			if !isRenewed {
+				log.Println("renew failed, stepping down")
+				isLeader = false
+				leftoverPeopleCredit, lastTick = 0, time.Time{}
+				continue
+			}
 			roomState, err := a.counters.Snapshot(ctx, a.roomID)
 			if err != nil {
 				log.Println(err)

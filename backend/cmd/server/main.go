@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -72,6 +73,12 @@ func main() {
 		log.Fatalf("invalid ADMIN_KEY: key must be atleast 32 characters long")
 	}
 
+	// create instance ID
+	key := make([]byte, 16)
+	rand.Read(key)
+	instanceID := hex.EncodeToString(key)
+	log.Printf("instance ID: %s", instanceID)
+
 	tursoStore := turso.New(sqlDB)
 
 	var counters store.CounterStore
@@ -121,7 +128,7 @@ func main() {
 	}
 
 	cache := roomcache.New(counters)
-	admit := admitter.New(counters, "demo")
+	admit := admitter.New(counters, "demo", instanceID)
 
 	wg.Go(func() {
 		cache.Run(bgCtx, time.Second)
@@ -149,11 +156,14 @@ func main() {
 	})
 
 	// start server
-	port := ":8080"
-	fmt.Printf("Server starting on port %s\n", port)
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	log.Printf("Server starting on port %s\n", port)
 
 	s := &http.Server{
-		Addr:    port,
+		Addr:    ":" + port,
 		Handler: r,
 	}
 	go func() {

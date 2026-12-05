@@ -18,8 +18,16 @@ func New(db *sql.DB) *Store {
 	return &Store{db}
 }
 
-func (s *Store) AcquireAdmitterLock(ctx context.Context, roomID string, ttl time.Duration) (bool, error) {
+func (s *Store) AcquireAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error) {
 	return true, nil
+}
+
+func (s *Store) RenewAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error) {
+	return true, nil
+}
+
+func (s *Store) ReleaseAdmitterLock(ctx context.Context, roomID string, owner string) error {
+	return nil
 }
 
 func (s *Store) Admit(ctx context.Context, roomID string, n int64) (int64, error) {

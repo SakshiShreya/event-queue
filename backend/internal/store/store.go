@@ -12,7 +12,9 @@ type CounterStore interface {
 	SetStatus(ctx context.Context, roomID string, status Status) error
 	SetRate(ctx context.Context, roomID string, admitRatePerMin int64) error
 	// Reset(ctx context.Context, roomID string) error
-	AcquireAdmitterLock(ctx context.Context, roomID string, ttl time.Duration) (bool, error)
+	AcquireAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error)
+	RenewAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error)
+	ReleaseAdmitterLock(ctx context.Context, roomID string, owner string) error
 }
 
 type RoomRepo interface {

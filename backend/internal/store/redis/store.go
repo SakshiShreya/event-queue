@@ -2,7 +2,6 @@ package redis
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -24,6 +23,7 @@ func statusKey(roomID string) string       { return "room:" + roomID + ":status"
 func nextNumberKey(roomID string) string   { return "room:" + roomID + ":next_number" }
 func rateKey(roomID string) string         { return "room:" + roomID + ":rate" }
 func admittedUpToKey(roomID string) string { return "room:" + roomID + ":admitted_up_to" }
+func admitterLockKey(roomID string) string { return "room:" + roomID + ":admitter_lock" }
 
 // nextNumberScript runs atomically inside Redis.
 // KEYS[1] = status key, KEYS[2] = next_number key.
@@ -60,6 +60,26 @@ local admitted = tonumber(redis.call('GET', KEYS[3]) or '0')
 local newAdmitted = math.max(admitted, math.min(admitted + n, nextNumber))
 redis.call('SET', KEYS[3], newAdmitted)
 return newAdmitted
+`)
+
+// KEYS[1] is admitterLockKey
+// ARGV[1] is owner, [2] is ttl
+var renewScript = goredis.NewScript(`
+local currentOwner = redis.call('GET', KEYS[1])
+if currentOwner ~= ARGV[1] then
+	return 0
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return 1
+`)
+
+var releaseScript = goredis.NewScript(`
+local currentOwner = redis.call('GET', KEYS[1])
+if currentOwner ~= ARGV[1] then
+	return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
 `)
 
 func (s *Store) Hydrate(ctx context.Context, room store.Room) (bool, error) {
@@ -206,9 +226,27 @@ func (s *Store) SetRate(ctx context.Context, roomID string, admitRatePerMin int6
 	return nil
 }
 
-func (s *Store) AcquireAdmitterLock(ctx context.Context, roomID string, ttl time.Duration) (bool, error) {
-	var errNotImplemented = errors.New("not implemented")
-	return false, errNotImplemented
+func (s *Store) AcquireAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error) {
+	isAcquired, err := s.client.SetNX(ctx, admitterLockKey(roomID), owner, ttl).Result()
+	if err != nil {
+		return false, fmt.Errorf("acquire admitter lock for room %q: %w", roomID, err)
+	}
+	return isAcquired, nil
+}
+
+func (s *Store) RenewAdmitterLock(ctx context.Context, roomID string, owner string, ttl time.Duration) (bool, error) {
+	isRenewed, err := renewScript.Run(ctx, s.client, []string{admitterLockKey(roomID)}, owner, ttl.Milliseconds()).Int64()
+	if err != nil {
+		return false, fmt.Errorf("renew admitter lock for room %q: %w", roomID, err)
+	}
+	return isRenewed == 1, nil
+}
+
+func (s *Store) ReleaseAdmitterLock(ctx context.Context, roomID string, owner string) error {
+	if err := releaseScript.Run(ctx, s.client, []string{admitterLockKey(roomID)}, owner).Err(); err != nil {
+		return fmt.Errorf("release admitter lock for room %q: %w", roomID, err)
+	}
+	return nil
 }
 
 var _ store.CounterStore = (*Store)(nil)
